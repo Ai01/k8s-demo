@@ -1,0 +1,143 @@
+# k8s-demo 告警规则
+# 注意：应用服务的 http_request_total 指标为 CounterVec，按 {job, method, path, status} 聚合
+groups:
+  - name: k8s-demo-services
+    rules:
+      # ---------- 服务可用性 ----------
+      - alert: ServiceDown
+        expr: up{job=~"gateway|auth-service|audit-service"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: "服务 {{ $labels.job }} 已停止抓取"
+          description: "Prometheus 已经 1 分钟无法抓取 {{ $labels.job }}（target {{ $labels.instance }}）的指标，服务可能已宕机。"
+
+      - alert: NodeExporterDown
+        expr: up{job="node-exporter"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "主机监控 (node-exporter) 离线"
+          description: "node-exporter 无法抓取，主机层指标（CPU/内存/磁盘）不可用。"
+
+      - alert: HighErrorRate
+        expr: |
+          (
+            sum by (job) (
+              rate(http_request_total{job=~"gateway|auth-service|audit-service", status=~"5.."}[5m])
+            )
+            /
+            clamp_min(
+              sum by (job) (rate(http_request_total{job=~"gateway|auth-service|audit-service"}[5m])),
+              1
+            )
+          ) > 0.10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "服务 {{ $labels.job }} 5xx 错误率超过 10%"
+          description: "{{ $labels.job }} 最近 5 分钟 5xx 错误率为 {{ printf \"%.2f\" $value }}，超过阈值 10%。"
+
+      # ---------- 限流 ----------
+      - alert: HighRateLimitRejections
+        expr: rate(rate_limit_rejected_total[5m]) > 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "网关限流拒绝过多（{{ $value }}/s）"
+          description: "网关最近 5 分钟限流拒绝速率达 {{ $value }} 次/秒，可能遭受突发流量或异常客户端。"
+
+      # ---------- 熔断 ----------
+      - alert: CircuitBreakerOpen
+        expr: circuit_breaker_state{upstream=~"auth-service|audit-service"} == 2
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "上游 {{ $labels.upstream }} 熔断器已打开"
+          description: "网关对 {{ $labels.upstream }} 的熔断器处于 OPEN 状态，该上游已被隔离，请求将被快速失败。"
+
+      - alert: CircuitBreakerHalfOpen
+        expr: circuit_breaker_state{upstream=~"auth-service|audit-service"} == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "上游 {{ $labels.upstream }} 熔断器长时间半开"
+          description: "网关对 {{ $labels.upstream }} 的熔断器持续 5 分钟处于半开状态，上游可能恢复不稳定。"
+
+      # ---------- 登录失败 ----------
+      - alert: HighLoginFailures
+        expr: rate(login_total{result="fail"}[5m]) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "登录失败率偏高"
+          description: "最近 5 分钟登录失败速率 {{ $value }}/s，可能存在密码爆破或凭据泄露风险。"
+
+      # ---------- 消息队列 ----------
+      - alert: MQPublishFailures
+        expr: rate(mq_publish_total{result="error"}[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "RabbitMQ 发布失败"
+          description: "auth-service 最近 5 分钟持续出现 MQ 发布失败，事件消息未进入队列（登录已降级，不受阻塞）。"
+
+      - alert: MQConsumeErrors
+        expr: rate(mq_consume_error_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "audit-service 消费错误"
+          description: "audit-service 最近 5 分钟出现消费错误（{{ $labels.type }}），请检查消息内容与数据库状态。"
+
+  # ---------- 基础设施 ----------
+  - name: k8s-demo-infra
+    rules:
+      - alert: HighHostCPU
+        expr: (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "主机 CPU 使用率超过 85%"
+          description: "主机 {{ $labels.instance }} 最近 10 分钟 CPU 使用率 {{ printf \"%.1f\" $value | humanizePercentage }}。"
+
+      - alert: HighHostMemory
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) > 0.90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "主机内存使用率超过 90%"
+          description: "主机 {{ $labels.instance }} 内存使用率 {{ printf \"%.1f\" $value | humanizePercentage }}。"
+
+      - alert: HostDiskAlmostFull
+        expr: (1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) > 0.90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "主机根分区即将写满"
+          description: "主机 {{ $labels.instance }} 根分区使用率 {{ printf \"%.1f\" $value | humanizePercentage }}。"
+
+      - alert: ContainerHighCPU
+        expr: |
+          max by (name) (
+            rate(container_cpu_usage_seconds_total{container!=""}[5m]) * 100
+          ) > 80
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "容器 {{ $labels.name }} CPU 使用率超过 80%"
+          description: "容器 {{ $labels.name }} 最近 10 分钟 CPU 使用率 {{ printf \"%.1f\" $value }}%。"

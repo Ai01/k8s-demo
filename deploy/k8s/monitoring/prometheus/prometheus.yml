@@ -1,0 +1,57 @@
+# k8s-demo 监控抓取配置（K8s 版）
+# 由 kustomization.yaml 的 configMapGenerator 打包为 ConfigMap 挂载到 /etc/prometheus/prometheus.yml。
+# 注意：本文件是 ../observability/prometheus/prometheus.yml 的 K8s 副本（kustomize 的
+# configMapGenerator 无法引用上级目录文件），修改配置时两边需保持一致。
+# 应用服务 targets 为 K8s Service DNS 名，与 compose 网络内服务名一致；node-exporter/cadvisor
+# 在 K8s 部署中未包含，故注释掉主机/容器抓取（如需可自行部署后取消注释）。
+global:
+  scrape_interval: 15s      # 默认抓取间隔
+  evaluation_interval: 15s  # 告警规则评估间隔
+
+# 告警规则文件
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # ---------- 应用服务 ----------
+  - job_name: gateway
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["gateway:8080"]
+        labels:
+          service: gateway
+
+  - job_name: auth-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["auth-service:8081"]
+        labels:
+          service: auth-service
+
+  - job_name: audit-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["audit-service:8082"]
+        labels:
+          service: audit-service
+
+  # ---------- 基础设施（K8s 未部署 node-exporter/cadvisor，暂不抓取） ----------
+  # - job_name: node-exporter
+  #   metrics_path: /metrics
+  #   static_configs:
+  #     - targets: ["node-exporter:9100"]
+  #       labels:
+  #         service: host
+  #
+  # - job_name: cadvisor
+  #   metrics_path: /metrics
+  #   static_configs:
+  #     - targets: ["cadvisor:8080"]
+  #       labels:
+  #         service: containers
+
+  # ---------- Prometheus 自身 ----------
+  - job_name: prometheus
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["localhost:9090"]

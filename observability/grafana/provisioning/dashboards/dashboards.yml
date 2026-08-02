@@ -1,0 +1,14 @@
+# Grafana 看板自动导入
+# 由 deploy/docker-compose.yml 挂载到 /etc/grafana/provisioning/dashboards/
+apiVersion: 1
+
+providers:
+  - name: k8s-demo
+    orgId: 1
+    folder: k8s-demo
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

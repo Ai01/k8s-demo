@@ -1,0 +1,52 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: k8s-demo
+resources:
+  - namespace.yaml
+  - secret.yaml
+  - mysql.yaml
+  - redis.yaml
+  - rabbitmq.yaml
+  - consul.yaml
+  - jaeger.yaml
+  - prometheus.yaml
+  - grafana.yaml
+  - gateway.yaml
+  - auth-service.yaml
+  - audit-service.yaml
+  - web.yaml
+  - ingress.yaml
+configMapGenerator:
+  # Prometheus 抓取与告警配置（K8s 版，见 monitoring/prometheus，与 observability 仓库对应文件保持同步）
+  - name: prometheus-config
+    files:
+      - prometheus.yml=monitoring/prometheus/prometheus.yml
+      - alerts.yml=monitoring/prometheus/alerts.yml
+  # Grafana 数据源与看板自动导入配置（ConfigMap key 不能含 '/',故按目录拆分，挂载时各占一个目录）
+  - name: grafana-datasources
+    files:
+      - prometheus.yml=monitoring/grafana/provisioning/datasources/prometheus.yml
+  - name: grafana-dashboards-provider
+    files:
+      - dashboards.yml=monitoring/grafana/provisioning/dashboards/dashboards.yml
+  # Grafana 看板 JSON
+  - name: grafana-dashboards
+    files:
+      - k8s-demo-services.json=monitoring/grafana/dashboards/k8s-demo-services.json
+      - infra.json=monitoring/grafana/dashboards/infra.json
+commonLabels:
+  app.kubernetes.io/part-of: k8s-demo
+images:
+  - name: k8s-demo/gateway
+    newName: k8s-demo/gateway
+    newTag: latest
+  - name: k8s-demo/auth-service
+    newName: k8s-demo/auth-service
+    newTag: latest
+  - name: k8s-demo/audit-service
+    newName: k8s-demo/audit-service
+    newTag: latest
+  - name: k8s-demo/web
+    newName: k8s-demo/web
+    # 注：minikube image load 不覆盖已使用的同名镜像，前端更新改用 v2 标签
+    newTag: v2

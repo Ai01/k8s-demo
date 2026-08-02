@@ -1,0 +1,53 @@
+# k8s-demo 监控抓取配置
+# 由 deploy/docker-compose.yml 挂载到 /etc/prometheus/prometheus.yml
+global:
+  scrape_interval: 15s      # 默认抓取间隔
+  evaluation_interval: 15s  # 告警规则评估间隔
+
+# 告警规则文件
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # ---------- 应用服务 ----------
+  - job_name: gateway
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["gateway:8080"]
+        labels:
+          service: gateway
+
+  - job_name: auth-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["auth-service:8081"]
+        labels:
+          service: auth-service
+
+  - job_name: audit-service
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["audit-service:8082"]
+        labels:
+          service: audit-service
+
+  # ---------- 基础设施 ----------
+  - job_name: node-exporter
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["node-exporter:9100"]
+        labels:
+          service: host
+
+  - job_name: cadvisor
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["cadvisor:8080"]
+        labels:
+          service: containers
+
+  # ---------- Prometheus 自身 ----------
+  - job_name: prometheus
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["localhost:9090"]

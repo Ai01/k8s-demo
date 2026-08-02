@@ -1,0 +1,223 @@
+# k8s-demo 全栈编排 —— 一条命令拉起整个演示环境
+#
+#   docker compose up -d --build
+#
+# 应用服务（gateway / auth-service / audit-service / web）构建自同级仓库：
+#   ../gateway ../auth-service ../audit-service ../web
+name: k8s-demo
+
+services:
+  # ---------- 基础设施 ----------
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: k8s_demo
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  consul:
+    image: hashicorp/consul:1.18
+    command: agent -dev -client=0.0.0.0 -ui
+    ports:
+      - "${CONSUL_PORT:-8500}:8500"
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MGMT_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.55
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "${JAEGER_UI_PORT:-16686}:16686"
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP
+
+  # ---------- 监控 ----------
+  node-exporter:
+    image: prom/node-exporter:v1.7.0
+    ports:
+      - "${NODE_EXPORTER_PORT:-9100}:9100"
+    command:
+      - --path.rootfs=/host
+    volumes:
+      - /:/host:ro,rslave
+
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    privileged: true
+    devices:
+      - /dev/kmsg
+    ports:
+      - "${CADVISOR_PORT:-18080}:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - prometheus-data:/prometheus
+      - ../observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+
+  grafana:
+    image: grafana/grafana:10.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      prometheus:
+        condition: service_started
+
+  # ---------- 应用服务 ----------
+  gateway:
+    build: ../gateway
+    image: k8s-demo/gateway:latest
+    environment:
+      APP_PORT: "8080"
+      CONSUL_ADDR: consul:8500
+      AUTH_SERVICE_DIRECT_ADDR: auth-service:8081
+      AUDIT_SERVICE_DIRECT_ADDR: audit-service:8082
+      RATE_LIMIT_QPS: "${RATE_LIMIT_QPS:-100}"
+      JWT_SECRET: "${JWT_SECRET:-secret123}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
+      LOG_LEVEL: info
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    depends_on:
+      consul:
+        condition: service_started
+      jaeger:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  auth-service:
+    build: ../auth-service
+    image: k8s-demo/auth-service:latest
+    environment:
+      APP_PORT: "8081"
+      MYSQL_DSN: "root:root@tcp(mysql:3306)/k8s_demo?parseTime=true&charset=utf8mb4"
+      REDIS_ADDR: redis:6379
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      CONSUL_ADDR: consul:8500
+      JWT_SECRET: "${JWT_SECRET:-secret123}"
+      LOGIN_RATE_LIMIT: "${LOGIN_RATE_LIMIT:-10}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
+      LOG_LEVEL: info
+    ports:
+      - "${AUTH_PORT:-8081}:8081"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  audit-service:
+    build: ../audit-service
+    image: k8s-demo/audit-service:latest
+    environment:
+      APP_PORT: "8082"
+      MYSQL_DSN: "root:root@tcp(mysql:3306)/k8s_demo?parseTime=true&charset=utf8mb4"
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      CONSUL_ADDR: consul:8500
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
+      LOG_LEVEL: info
+    ports:
+      - "${AUDIT_PORT:-8082}:8082"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8082/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  web:
+    build: ../web
+    image: k8s-demo/web:latest
+    ports:
+      - "${WEB_PORT:-8000}:80"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost/"]
+      interval: 15s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  mysql-data:
+  redis-data:
+  rabbitmq-data:
+  prometheus-data:
+  grafana-data:
